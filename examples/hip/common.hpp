@@ -29,7 +29,7 @@ inline void save(const std::string& path, const void* data, size_t size) {
 }
 
 struct Session {
-    // Only page is registered with the NIC. The kernels read their metadata from device.
+    // Only page is registered with the NIC in RoCE mode. The kernels read their metadata from device.
     struct Input {
         IoRequest request;
         uint32_t count;
@@ -44,14 +44,18 @@ struct Session {
     io::IoBuffer buffer;
     hipStream_t stream = nullptr;
 
-    // Both commands start with RUN_DIRECTORY GPU HCA BLOCK_ID.
-    void open(char** argv) {
-        const std::string dir = argv[1];
-        uint64_t block_id;
-        const char* end = argv[4] + std::strlen(argv[4]);
-        const auto parsed = std::from_chars(argv[4], end, block_id);
+    template <class T> static T number(const char* text) {
+        const char* end = text + std::strlen(text);
+        T value;
+        const auto parsed = std::from_chars(text, end, value);
         if (parsed.ec != std::errc{} || parsed.ptr != end)
-            throw std::runtime_error("BLOCK_ID must be an unsigned decimal block number");
+            throw std::runtime_error(std::string("Invalid decimal number: ") + text);
+        return value;
+    }
+
+#ifndef MFLASHKV_HIP_LOCAL_ONLY
+    void open_roce(char** argv) {
+        const std::string dir = argv[1];
         io::ContextOptions options;
         options.gpu = std::stoi(argv[2]);
         options.hca = argv[3];
@@ -71,8 +75,30 @@ struct Session {
 
         check(hipMalloc(&page, kBlockBytes));
         check(io::register_buffer(context, page, kBlockBytes, &buffer), "register_buffer");
+    }
+#endif
+
+    // Local: --local GPU INDEX QID BLOCK_ID [FILE]
+    // RoCE:  RUN_DIRECTORY GPU HCA BLOCK_ID [INPUT_FILE]
+    void open(char** argv) {
+        const bool local = std::strcmp(argv[1], "--local") == 0;
+        const uint64_t block_id = number<uint64_t>(local ? argv[5] : argv[4]);
+        if (local) {
+            io::LocalLinkOptions options;
+            options.gpu = number<int>(argv[2]);
+            options.index = number<uint32_t>(argv[3]);
+            options.qid = number<uint32_t>(argv[4]);
+            check(io::open_local_link(options, &link), "open_local_link");
+            check(hipMalloc(&page, kBlockBytes));
+        } else {
+#ifdef MFLASHKV_HIP_LOCAL_ONLY
+            throw std::runtime_error("Use --local with the local-only build");
+#else
+            open_roce(argv);
+#endif
+        }
         check(hipMalloc(&device, sizeof(Input)));
-        input.request = {block_id, buffer.view.address, buffer.view.lkey};
+        input.request = {block_id, page, buffer.view.lkey};
         input.count = 1;
         input.batch = {link.device, {&device->request, &device->count, 1}, &device->result};
         check(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
@@ -92,9 +118,15 @@ struct Session {
     }
 
     int close(int exit_code) {
-        // Isolate the QP and release its registrations before freeing caller memory.
-        if (int rc = io::close_context(&context)) {
-            std::fprintf(stderr, "close_context: %s\n", std::strerror(-rc));
+        int rc;
+#ifndef MFLASHKV_HIP_LOCAL_ONLY
+        if (context)
+            rc = io::close_context(&context);
+        else
+#endif
+            rc = io::close_link(&link);
+        if (rc) {
+            std::fprintf(stderr, "close: %s\n", std::strerror(-rc));
             return 1;
         }
         if (stream && hipStreamDestroy(stream) != hipSuccess)

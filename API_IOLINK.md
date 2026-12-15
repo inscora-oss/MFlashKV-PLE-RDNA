@@ -86,19 +86,31 @@ For mixed local and RoCE batches, perform both cleanup steps. After successful c
 
 ## HIP
 
-`mflashkv::hip` mirrors the CUDA RoCE API on `hipStream_t` and reaches the same verbs target. It drives the GPU-resident queue pair of ROCm/rocm-xio's rdma-ep, which sets these differences from CUDA:
+`mflashkv::hip` supports **local NVMe queues** on AMD RDNA2/RDNA3/RDNA4 GPUs (`make hip-local`, zero RDMA/rocm-xio dependencies) as well as **RoCEv2 remote targets** via ROCm/rocm-xio (`make hip XIO=...`).
 
-| | HIP behavior |
+### Local SSD (RDNA4 / RDNA3 / RDNA2)
+
+Open a local QID with `hip::open_local_link(options, &link)`, where `LocalLinkOptions` supplies the GPU ordinal, `/dev/mflashkv_target` path, controller index, QID and block range. Check `link.transport == hip::LinkTransport::Local`.
+
+- **4 KiB block batches (`submit_batches` / `finish_batches`)**: Submit `link.device` in `mflashkv::IoBatch` with device addresses and `lkey = 0`. `Fused` (default) takes a CQ snapshot, copies still-pending slots across 16 wave32s, and validates results; `Pipelined` copies only confirmed successful slots per CQ round.
+- **Multi-page slab streaming (`run_slab_batches`)**: Streams contiguous `SlabRequest` extents up to 512 KiB per NVMe command using a sliding-window PRP-list engine over the link's existing staging slots (ideal for cold KV-cache chunks and layer slabs).
+- **Cleanup**: Retire active streams/graphs and call `hip::close_link(&link)`. If open or close returns `hip::kProcessExitRequired` (`-EOWNERDEAD`), exit the process before stopping the target.
+
+### RoCEv2 (rocm-xio)
+
+When built without `LOCAL_ONLY=1`, `mflashkv::hip` also reaches the same remote verbs target through ROCm/rocm-xio's `rdma-ep`:
+
+| | HIP RoCE behavior |
 |---|---|
 | Links per context | rocm-xio opens one protection domain and one RC queue pair per context. A context carries one link in its lifetime; a second `hip::prepare_link` returns `-EBUSY`. Open one context per link and register payload memory in the context of the link that uses it. |
 | Local address | `hip::create_context` takes the HCA name and an optional provider name. rocm-xio selects the RoCEv2 GID on port 1 and connects at the port's active MTU, so `hip::prepare_link` returns `-ENOTSUP` for a target whose path MTU limit is lower. |
-| NIC work | One 32-thread block serves each link. Lane 0 sends the payload in one RDMA write if all pages in a write wave are contiguous and share an `lkey`. Otherwise it sends one write per page. |
+| NIC work | Lane 0 sends the payload in one RDMA write if all pages in a write wave are contiguous and share an `lkey`. Otherwise it sends one write per page. |
 | Submission | `hip::submit_batches` enqueues the kernel and returns. The kernel waits for payload and SQ writes to complete before ringing the NVMe doorbell. |
-| Read policy | `Fused` and `Pipelined` both read the CQ first and fetch pages for successful NVMe commands. |
+| Read policy | On RoCE links, `Fused` and `Pipelined` both read the CQ first and fetch pages for successful NVMe commands. |
 | Timeout | Each wave's NVMe completion deadline is enforced. rocm-xio waits for NIC completions without a deadline, so a NIC that stops completing blocks the kernel. |
-| Failures | rocm-xio aborts the process when it cannot open the RDMA device or connect the queue pair. `-EOWNERDEAD` is not used. |
+| Failures | rocm-xio aborts the process when it cannot open the RDMA device or connect the queue pair. |
 
-Graph capture is not exercised by the examples. Stop submissions before calling `hip::close_context`. It isolates the queue pair, synchronizes the GPU and releases the link, the registrations and the rocm-xio backend.
+Stop RoCE submissions before calling `hip::close_context`. It isolates the queue pair, synchronizes the GPU and releases the link, the registrations and the rocm-xio backend.
 
 ## MUSA
 

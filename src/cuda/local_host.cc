@@ -82,14 +82,7 @@ static uint8_t* map_local(LinkResources& r, off_t offset, uint32_t bytes, unsign
     if (host == MAP_FAILED)
         throw -errno;
     r.mappings.push_back({host, bytes, false});
-    cudaError_t reg = cudaHostRegister(host, bytes, cudaHostRegisterMapped | flags);
-    if (reg != cudaSuccess && (flags & cudaHostRegisterIoMemory)) {
-        // Clear the stale CUDA last-error state before retrying as regular mapped DRAM
-        // for targets using a host-DRAM shadow doorbell (shadow_db=1).
-        (void)cudaGetLastError();
-        reg = cudaHostRegister(host, bytes, cudaHostRegisterMapped);
-    }
-    checked(reg);
+    checked(cudaHostRegister(host, bytes, cudaHostRegisterMapped | flags));
     r.mappings.back().registered = true;
     void* device = nullptr;
     checked(cudaHostGetDevicePointer(&device, host, 0));
@@ -136,7 +129,7 @@ int open_local_link(const LocalLinkOptions& o, IoLink* link) {
         return rc;
     if (int rc = detail::cuda_error(cudaGetDeviceProperties(&gpu, o.gpu)))
         return rc;
-    if (gpu.major < 7)
+    if (gpu.major < 9)
         return -ENOTSUP;
     if (int rc = detail::cuda_error(detail::configure_finish_kernels()))
         return rc;

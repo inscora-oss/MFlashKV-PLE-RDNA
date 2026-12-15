@@ -1,4 +1,4 @@
-#include "mflashkv/hip.hpp"
+#include "host_internal.hpp"
 #include <hip/hip_runtime.h>
 // rocm-xio's rdma-ep: it owns the verbs objects and the GPU-resident queue pair.
 #include <gda-backend.hpp>
@@ -14,26 +14,6 @@
 #include <vector>
 
 namespace xrdma = xio::rdma_ep;
-
-namespace mflashkv::hip::detail {
-struct GpuAllocation {
-    void* base = nullptr;
-    void* address = nullptr;
-    size_t bytes = 0;
-};
-struct LinkResources {
-    IoContext* context = nullptr;
-    uint64_t id = 0;
-    LinkLifecycle lifecycle = LinkLifecycle::Empty;
-    DeviceLink* device = nullptr;
-    GpuAllocation storage{};
-    ibv_mr* storage_mr = nullptr;
-    NicPeer self{}, peer{};
-};
-struct BufferResources {
-    ibv_mr* mr = nullptr;
-};
-} // namespace mflashkv::hip::detail
 
 namespace mflashkv::hip {
 struct IoContext {
@@ -319,6 +299,7 @@ int prepare_link(IoContext* c, const LinkOptions& options, IoLink* link, mflashk
     if (!r->storage_mr)
         return fail(-EIO);
     initial->link_id = r->id;
+    initial->transport = LinkTransport::RoCE;
     initial->timeout_ns = c->options.timeout_ns;
     initial->wall_clock_hz = c->wall_clock_hz;
     initial->rd_atomic = c->options.rd_atomic;
@@ -352,6 +333,7 @@ int prepare_link(IoContext* c, const LinkOptions& options, IoLink* link, mflashk
     link->context = c;
     link->resources = r;
     link->link_id = r->id;
+    link->transport = LinkTransport::RoCE;
     link->local = {initial->local.storage, r->storage_mr};
     link->remote = {{r->peer, r->self}, initial->remote.nvme, initial->remote.memory};
     link->device = r->device;
@@ -375,36 +357,33 @@ int activate_link(IoLink* link) {
     return 0;
 }
 
-int query_link_state(const IoLink* link, LinkLifecycle* out) {
-    if (!link || !out)
-        return -EINVAL;
+namespace detail {
+int query_roce_link(const IoLink* link, LinkLifecycle* out) {
     if (!link->context && !link->resources) {
         *out = LinkLifecycle::Empty;
         return 0;
     }
-    if (!detail::known_link(link->context, link->resources))
+    if (!known_link(link->context, link->resources))
         return -EINVAL;
     *out = link->context->closing ? LinkLifecycle::RecoveryRequired : link->resources->lifecycle;
     return 0;
 }
 
-int close_link(IoLink* link) {
-    if (!link)
-        return -EINVAL;
+int close_roce_link(IoLink* link) {
     if (!link->resources && !link->context)
         return 0;
     auto* c = link->context;
     auto* r = link->resources;
-    if (!detail::known_link(c, r))
+    if (!known_link(c, r))
         return -EINVAL;
     r->lifecycle = LinkLifecycle::Closing;
-    if (int rc = detail::isolate_qp(c))
+    if (int rc = isolate_qp(c))
         return rc;
-    if (int rc = detail::hip_failure(hipSetDevice(c->options.gpu)))
+    if (int rc = hip_failure(hipSetDevice(c->options.gpu)))
         return rc;
-    if (int rc = detail::hip_failure(hipDeviceSynchronize()))
+    if (int rc = hip_failure(hipDeviceSynchronize()))
         return rc;
-    if (int rc = detail::release_link(r))
+    if (int rc = release_link(r))
         return rc;
     c->links.erase(
         std::find_if(c->links.begin(), c->links.end(), [r](const auto& p) { return p.get() == r; }));
@@ -414,8 +393,10 @@ int close_link(IoLink* link) {
     link->local = {};
     link->remote = {};
     link->link_id = 0;
+    link->transport = LinkTransport::None;
     return 0;
 }
+} // namespace detail
 
 int close_context(IoContext** holder) {
     if (!holder)

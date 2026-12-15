@@ -50,7 +50,7 @@ static bool enable_hmb;
 #ifdef MFLASHKV_TARGET_LOCAL
 static bool shadow_db;
 module_param(shadow_db,bool,0400);
-MODULE_PARM_DESC(shadow_db,"Expose a host-DRAM shadow doorbell page with a kernel watcher for kernels/drivers without cudaHostRegisterIoMemory");
+MODULE_PARM_DESC(shadow_db,"Expose a host-DRAM shadow doorbell page with a kernel watcher for kernels/drivers without direct GPU MMIO BAR mapping");
 #endif
 module_param_array(vendor_ids,uint,&nvendor_ids,0400);
 module_param(enable_hmb,bool,0400);
