@@ -22,7 +22,7 @@ MFlashKV lets accelerator kernels read and write 4 KiB blocks (and, in this fork
 |---|---|---|
 | **AMD HIP local NVMe (`hip-local`)** | HIP backend supports RoCEv2 only (requires `ROCm/rocm-xio` + RDMA NIC + `-fgpu-rdc`) | Adds **`make hip-local`** (`open_local_link`, `LinkTransport::Local`) for **RDNA4, RDNA3, and RDNA2** with **zero `rocm-xio` or RDMA dependencies**. Uses wave32 + 16-wave coalesced 128-bit (`uint4`) transfers with explicit WGP dual-CU system-scope cache coherency fences and system-scope CQE/doorbell atomics |
 | **Multi-page slab streaming engine** | Single 4 KiB block requests (`submit_batches` / `finish_batches`) | Adds **`mflashkv::hip::run_slab_batches()`** (`SlabRequest` / `SlabBatch`): a sliding-window PRP-list multi-page NVMe engine streaming contiguous extents up to 512 KiB per NVMe command while reusing existing link staging slots (zero kernel ABI changes) |
-| **HIP PureLRU (`lru-hip`)** | CUDA only (`lru/cuda`, Ampere/Hopper+ `__reduce_add_sync` + PTX `bar.sync`) | Ports **PureLRU** to **HIP wave32** (`include/mflashkv/lru/hip.hpp`, `make lru-hip`) with butterfly-shuffle reductions and lockstep `__syncthreads()` pair merges for RDNA2/3/4 |
+| **HIP PureLRU (`lru-hip`)** | Not available for AMD HIP | Adds **PureLRU** for **HIP wave32** (`include/mflashkv/lru/hip.hpp`, `make lru-hip`) with butterfly-shuffle reductions and lockstep `__syncthreads()` pair merges for RDNA2/3/3.5/4 |
 | **NVMe SSD compatibility** | Targets enterprise drives with onboard DRAM | Adds **`enable_hmb=1`** (allocates up to 64 MiB Host Memory Buffer for DRAM-less consumer NVMe drives) and clearer `-ENOSPC` controller queue-limit diagnostics |
 | **Doorbell & Linux 6.12+/7.x support** | Requires direct GPU MMIO BAR mapping (`*HostRegisterIoMemory`) and pre-6.19 `dma_buf` ops | Adds opt-in **`shadow_db=1`** host-DRAM shadow doorbell with an adaptive per-queue kernel watcher thread (works on consumer PCIe root complexes and Linux 6.12+/7.x kernels where direct GPU→NVMe MMIO BAR mapping is unavailable), plus Linux 6.19+/7.x `dma_buf_attach_ops.invalidate_mappings` compatibility |
 | **Queue reuse, tests & benchmarking** | Local DRAM queues stay dirty after process exit until target reinit | Resets local DRAM NVMe queues cleanly on file release so repeated runs and container restarts reuse the same QID cleanly; adds **`bench_local`** (multi-queue 4 KiB + slab benchmark), **`test_local_mock`** (no-SSD userspace mock-NVMe GPU test), and **`test_lru`** (HIP PureLRU hardware test) |
@@ -124,7 +124,7 @@ echo "$SSD_BDF" | sudo tee /sys/bus/pci/drivers/nvme/unbind
 
 ### Step 3: Build the local kernel module, HIP initiator, and HIP PureLRU
 
-No RDMA, OFED, or `rocm-xio` packages are needed for local mode. See the **[Per-RDNA Build Guide](docs/RDNA_BUILD_GUIDE.md)** for full per-generation recipes (RDNA 4, RDNA 3.5, RDNA 3, RDNA 2, experimental RDNA 1, distro kernel headers, and troubleshooting).
+No RDMA, OFED, or `rocm-xio` packages are needed for local mode. See the **[Per-RDNA Build Guide](docs/RDNA_BUILD_GUIDE.md)** for full per-generation recipes (RDNA 4, RDNA 3.5, RDNA 3, RDNA 2, distro kernel headers, and troubleshooting).
 
 ```bash
 # 1. Build the local NVMe target kernel module + target_ctl (same for all RDNA generations)
@@ -232,11 +232,9 @@ lsblk -o NAME,SIZE,MODEL,SERIAL
 
 | Component | Requirements | Command |
 |---|---|---|
-| **HIP local (RDNA2/3/4)** | Linux x86-64, AMD RDNA2/3/4 GPU, ROCm `hipcc`, C++17 (no `rocm-xio` or RDMA required) | `make -j hip-local ARCH=gfx1201 DEPTH=256` |
-| **HIP PureLRU (RDNA2/3/4)** | AMD RDNA2/3/4 GPU (wave32 + cooperative launch), ROCm `hipcc`, C++17 | `make -j lru-hip ARCH=gfx1201` |
+| **HIP local (RDNA2/3/3.5/4)** | Linux x86-64, AMD RDNA2/3/3.5/4 GPU, ROCm `hipcc`, C++17 (no `rocm-xio` or RDMA required) | `make -j hip-local ARCH=gfx1201 DEPTH=256` |
+| **HIP PureLRU (RDNA2/3/3.5/4)** | AMD RDNA2/3/3.5/4 GPU (wave32 + cooperative launch), ROCm `hipcc`, C++17 | `make -j lru-hip ARCH=gfx1201` |
 | **SSD target (local)** | Linux kernel headers matching running kernel (no OFED / RDMA required) | `make target TRANSPORT=local` |
-| **HIP with RoCE** | Above + built [ROCm/rocm-xio](https://github.com/ROCm/rocm-xio) tree with local NIC RDMA provider | `make -j hip XIO=$ROCM_XIO DEPTH=256` |
-| **Upstream backends** | CUDA (`make cuda`, `make cuda-local`, `make lru-cuda`), MUSA (`make musa`), Ascend (`make ascend`), Verbs/URMA targets (`make target TRANSPORT=verbs\|urma`) | Run `make` for full list |
 
 ### HIP PureLRU
 
