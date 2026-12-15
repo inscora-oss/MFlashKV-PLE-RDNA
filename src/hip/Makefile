@@ -44,7 +44,7 @@ LINK_FLAGS := --hip-link -fgpu-rdc $(ARCH_FLAGS)
 LINK_LIBS := $(XIO_LIB) $(XIO_LIBS)
 endif
 
-EXAMPLES := $(addprefix $(BUILD)/,read write bench_local)
+EXAMPLES := $(addprefix $(BUILD)/,read write bench_local test_local_mock)
 
 .PHONY: all
 all: $(BUILD)/libmflashkv_hip.a $(EXAMPLES)

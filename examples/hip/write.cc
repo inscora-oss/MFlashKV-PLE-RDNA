@@ -23,8 +23,7 @@ int main(int argc, char** argv) {
             throw std::runtime_error("INPUT_FILE must contain exactly 4096 bytes");
 
         session.open(argv);
-        example::check(
-            hipMemcpyAsync(session.page, block, sizeof(block), hipMemcpyHostToDevice, session.stream));
+        example::check(hipMemcpy(session.page, block, sizeof(block), hipMemcpyHostToDevice));
         session.run(Operation::Write);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());

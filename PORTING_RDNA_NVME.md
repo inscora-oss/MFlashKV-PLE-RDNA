@@ -37,22 +37,46 @@ make -j lru-hip   ARCH="gfx12-generic gfx11-generic gfx10-3-generic"
    - Added `shadow_db=1` registration fallback in `local_host.cc`: tries `hipHostRegisterMapped | hipHostRegisterIoMemory` for the doorbell mapping, clears `hipGetLastError()` on failure, and falls back to `hipHostRegisterMapped` for host-DRAM shadow doorbells.
    - Uses `wall_clock64()` scaled by `hipDeviceAttributeWallClockRate` (kHz) for wave deadlines across RDNA2/3/4.
 
-2. **HIP PureLRU (`include/mflashkv/lru/hip.hpp`, `lru/hip/lru.hpp`, `lru/hip/lru.hip`, `lru/hip/Makefile`)**
+   - Added `examples/hip/test_local_mock.cc` (RAM-backed mock NVMe controller exercising real GPU kernels without an SSD or kernel module) and `examples/hip/bench_local.cc` (multi-queue 4 KiB + PRP-list slab streaming benchmark).
+
+2. **HIP PureLRU (`include/mflashkv/lru/hip.hpp`, `lru/hip/lru.hpp`, `lru/hip/lru.hip`, `lru/hip/test_lru.cc`, `lru/hip/Makefile`)**
    - Ported standalone GPU `PureLRU` to HIP wave32 (`mflashkv::hip::create_lru`, `seed_lru`, `access_lru`, `destroy_lru`, `lru_view`).
    - Replaced CUDA warp intrinsics with 64-bit-mask HIP wave32 intrinsics (`__ballot_sync`, `__shfl_*_sync`, `__match_any_sync`), butterfly shuffle `warp_reduce_add`, and lockstep `__syncthreads()` pair merges (removing PTX `bar.sync %0, 256`).
+   - Guards `warpSize == 32 && cooperativeLaunch` in `create_lru()` (returning `hipErrorNotSupported` on 1-CU iGPUs without cooperative grid launch such as `gfx1036`).
 
 3. **Consumer & DRAM-less NVMe SSD Target (`target/mflashkv_target.c`, `target/transport_local.h`)**
    - `enable_hmb=1`: allocates up to 64 MiB Host Memory Buffer for DRAM-less consumer NVMe SSDs.
    - `shadow_db=1`: exposes a host-DRAM shadow doorbell page with an adaptive kernel watcher thread (`mflashkv_db_*`), avoiding PCIe P2P MMIO BAR limitations on consumer root complexes and Linux 6.12+/7.x kernels.
    - Clean queue reset (`reset_io_queues`) on file release so repeated runs and container restarts reuse the same QID cleanly.
    - Linux 6.19+/7.x `dma_buf_attach_ops.invalidate_mappings` compatibility and clear `-ENOSPC` queue-limit diagnostics.
+   - Opening `/dev/mflashkv_target` enforces `capable(CAP_SYS_RAWIO)` (use `sudo` on the host or `--cap-add=SYS_RAWIO` in containers).
+
+## Verified Hardware Results (Arch Linux 7.3.8 + WD_BLACK SN850X 1TB)
+
+Tested on Arch Linux (`7.3.8-arch1-1`), ROCm 7.x (`hipcc` / AMD clang 24), WD_BLACK SN850X 1000GB formatted to native 4096-byte LBAs (`lbaf=1`, `shadow_db=1`, `queue_count=8`, `queue_depth=256`, `hbm=0`):
+
+- **RDNA4 (`gfx1201`, AMD Radeon AI PRO R9700)**:
+  - `test_local_mock`: **6/6 PASS** (`cmds=3144`, `faults=0`, `protocol_violations=0`).
+  - `bench_local 0 0 4 64`:
+    - Slab Read 64 MiB (1Q, 128 KiB PRP-list): **`6.77 GB/s` avg / `7.14 GB/s` best** (`9.40 ms`), `mismatches=0` (PCIe Gen4 x4 line rate).
+    - Slab KV 16 MiB (1Q, 128 KiB): **`6.64 GB/s` avg / `6.99 GB/s` best** (`2.40 ms`); 64 KiB: **`6.58 GB/s` avg / `7.02 GB/s` best** (`2.39 ms`).
+    - Slab Write 64 MiB (1Q, 128 KiB, no-FUA): **`6.03 GB/s`** (`11.12 ms`).
+    - 4 KiB Random Read x 4096 (4Q, Pipelined): **`441 kIOPS`** (`1.80 GB/s`, `9.30 ms`).
+    - 4 KiB Seq Read 64 MiB (4Q, Pipelined): **`1.98 GB/s` avg / `1.99 GB/s` best** (`33.78 ms`), `mismatches=0`.
+  - `lru/hip/test_lru`: **5/5 PASS**, **`74.43 us/batch` (`3.44 M keys/s`)** for 1024 slots / 256 keys per batch.
+- **RDNA2 (`gfx1036`, AMD Radeon 610M 1-CU iGPU)**:
+  - `test_local_mock`: **6/6 PASS** on both `gfx1036/d256` and `gfx10-3-generic/d2048`.
+  - `bench_local 0 0 4 64`: Slab Read 64 MiB (1Q, 128 KiB) **`6.87 GB/s` avg / `6.93 GB/s` best**, Slab KV 16 MiB **`7.06 GB/s` best**, Slab Write 64 MiB **`4.25 GB/s`**, 4 KiB Random Read **`437 kIOPS`**, `mismatches=0`.
+  - `lru/hip/test_lru`: cleanly returns `hipErrorNotSupported` (`coopLaunch=0`).
 
 ## Integration Notes for Radiance Cold KV
 
-- Radiance (`core/mem/kvtier.h`) packs/scatters KV blocks per `(group, layer)` into contiguous host/device staging extents.
-- For **multi-block cold KV spill/restore** (tens of KiB to tens of MiB per layer/conversation chunk), `mflashkv::hip::run_slab_batches()` streams contiguous 4 KiB-aligned extents using 64–128 KiB NVMe PRP-list commands across multiple QIDs without per-page IOPS overhead.
-- For **scattered 4 KiB page reads/writes**, `mflashkv::hip::submit_batches()` / `finish_batches()` drive NVMe queues directly from a `hipStream_t` (e.g., Radiance's transfer stream).
-- Because `make hip-local` does not use `-fgpu-rdc`, `libmflashkv_hip.a` links directly into standard CMake/Ninja HIP targets.
+- **Policy layer (`core/mem/kvtier.h`, `IdleTiers`)**: tracks per-slot residency (`KVTier::Device`, `KVTier::Host`, extensible with `KVTier::Disk` / NVMe slab backing) and emits `TierJob` (`WriteBack`, `ToDevice`, `DropHost`) without moving bytes itself.
+- **Transfer runner (`core/runtime/tierexec.h`, `core/runtime/tierexec.cpp`, `TierExec`)**: already gathers scattered layer-major KV rows into a contiguous GPU VRAM staging buffer `stage_` (`max_batch_ * entry_bytes_`) on a dedicated asynchronous transfer stream `RadStream stream_` ordered via `ev_compute_` / `ev_copy_`, then copies contiguous runs in `TierExec::copy_runs()`.
+- **Direct NVMe slab seam**: routing cold-tier runs in `TierExec::copy_runs()` to `mflashkv::hip::run_slab_batches()` (with 4 KiB-aligned slot LBA stride `slot_blocks = (slot_bytes + 4095) / 4096`, `chunk_blocks = 32` / 128 KiB, `fua = false` on a single `IoLink` queue) streams directly between `stage_` (VRAM) and raw NVMe on `stream_` at ~6–7 GB/s with zero host-RAM bounce buffer or filesystem/page-cache overhead.
+- **Container & linking notes**:
+  - `make hip-local` does not use `-fgpu-rdc`, so `libmflashkv_hip.a` links directly into standard CMake/Ninja HIP targets.
+  - Docker containers hosting Radiance need `--device=/dev/mflashkv_target --cap-add=SYS_RAWIO --ulimit memlock=-1` alongside `/dev/kfd` and `/dev/dri`.
 
 ## Build & Load Example (Arch Linux / RDNA4 + Consumer NVMe SSD)
 

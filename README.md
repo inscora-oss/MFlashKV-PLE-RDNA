@@ -25,7 +25,26 @@ MFlashKV lets accelerator kernels read and write 4 KiB blocks (and, in this fork
 | **HIP PureLRU (`lru-hip`)** | CUDA only (`lru/cuda`, Ampere/Hopper+ `__reduce_add_sync` + PTX `bar.sync`) | Ports **PureLRU** to **HIP wave32** (`include/mflashkv/lru/hip.hpp`, `make lru-hip`) with butterfly-shuffle reductions and lockstep `__syncthreads()` pair merges for RDNA2/3/4 |
 | **NVMe SSD compatibility** | Targets enterprise drives with onboard DRAM | Adds **`enable_hmb=1`** (allocates up to 64 MiB Host Memory Buffer for DRAM-less consumer NVMe drives) and clearer `-ENOSPC` controller queue-limit diagnostics |
 | **Doorbell & Linux 6.12+/7.x support** | Requires direct GPU MMIO BAR mapping (`*HostRegisterIoMemory`) and pre-6.19 `dma_buf` ops | Adds opt-in **`shadow_db=1`** host-DRAM shadow doorbell with an adaptive per-queue kernel watcher thread (works on consumer PCIe root complexes and Linux 6.12+/7.x kernels where direct GPU→NVMe MMIO BAR mapping is unavailable), plus Linux 6.19+/7.x `dma_buf_attach_ops.invalidate_mappings` compatibility |
-| **Queue reuse & benchmarking** | Local DRAM queues stay dirty after process exit until target reinit | Resets local DRAM NVMe queues cleanly on file release so repeated runs and container restarts reuse the same QID cleanly; adds **`examples/hip/bench_local.cc`** multi-queue 4 KiB + slab benchmark |
+| **Queue reuse, tests & benchmarking** | Local DRAM queues stay dirty after process exit until target reinit | Resets local DRAM NVMe queues cleanly on file release so repeated runs and container restarts reuse the same QID cleanly; adds **`bench_local`** (multi-queue 4 KiB + slab benchmark), **`test_local_mock`** (no-SSD userspace mock-NVMe GPU test), and **`test_lru`** (HIP PureLRU hardware test) |
+
+---
+
+## Verified Hardware Benchmarks
+
+Measured on **Arch Linux (`7.3.8-arch1-1`)**, **ROCm 7.x**, **`WD_BLACK SN850X 1000GB`** (PCIe Gen4 x4, formatted to native 4096 B LBAs, `shadow_db=1`, `queue_count=8`, `queue_depth=256`, `hbm=0`) via `bench_local 0 0 4 64`:
+
+| Workload | RDNA4 (`gfx1201`, Radeon AI PRO R9700) | RDNA2 (`gfx1036`, Radeon 610M iGPU) |
+|---|---|---|
+| **64 MiB Slab Read** (1Q, 128 KiB PRP-list) | **6.77 GB/s avg / 7.14 GB/s best** (`9.40 ms`) | **6.87 GB/s avg / 6.93 GB/s best** (`9.69 ms`) |
+| **16 MiB KV Slab Restore** (1Q, 128 KiB) | **6.64 GB/s avg / 6.99 GB/s best** (`2.40 ms`) | **6.72 GB/s avg / 7.06 GB/s best** (`2.38 ms`) |
+| **16 MiB KV Slab Restore** (1Q, 64 KiB) | **6.58 GB/s avg / 7.02 GB/s best** (`2.39 ms`) | **6.65 GB/s avg / 7.05 GB/s best** (`2.38 ms`) |
+| **64 MiB Slab Write** (1Q, 128 KiB, no-FUA) | **6.03 GB/s** (`11.12 ms`) | **4.25 GB/s** (`15.77 ms`) |
+| **4 KiB Random Read** (4Q, Pipelined, 4096 blks) | **441 kIOPS** (`1.80 GB/s`, `9.30 ms`) | **437 kIOPS** (`1.79 GB/s`, `9.38 ms`) |
+| **4 KiB Seq Read** (4Q, Pipelined, 64 MiB) | **1.98 GB/s avg / 1.99 GB/s best** (`33.78 ms`) | **1.96 GB/s avg / 1.97 GB/s best** (`34.10 ms`) |
+| **Integrity Check** (4 KiB + 128 KiB slabs) | **`mismatches=0`** | **`mismatches=0`** |
+
+- **HIP PureLRU (`lru/hip/test_lru`) on RDNA4 (`gfx1201`)**: 5/5 tests passed (including 50-step randomized 8192-key / 1024-slot stress verified against CPU reference + GPU `LruView`), **`74.43 µs/batch` (`3.44 M keys/s`)** at 1024 slots / 256 keys per batch.
+- **No-SSD Userspace Mock NVMe Test (`test_local_mock`)**: 6/6 tests passed (`3144` NVMe commands, `0` faults, `0` protocol violations) on both `gfx1201` (RDNA4) and `gfx1036` (RDNA2, `d256` and `d2048`).
 
 ---
 
@@ -85,9 +104,19 @@ findmnt -S "/dev/${SSD_DEV}*" || true
 swapon --show | grep "$SSD_DEV" || true
 ```
 
-### Step 2: Unbind the SSD from Linux's native `nvme` driver
+### Step 2: Ensure 4 KiB Native LBA Format & Unbind the SSD
 
-Unmount any filesystems on the drive first, then unbind it from the kernel `nvme` driver:
+MFlashKV addresses raw **4096-byte LBAs**. Many consumer NVMe SSDs ship formatted to 512-byte sectors by default (`lbads=9`); check the active LBA format with `nvme-cli` and switch to 4096-byte LBAs (`lbads=12`, **destructive — erases the drive**) if needed before unbinding:
+
+```bash
+# Check available LBA formats (look for lbads=12 and in_use=yes)
+sudo nvme id ns "/dev/${SSD_DEV}n1" | tail -n 5
+
+# If 4096 B (lbads=12) is not active (e.g. lbaf=1 on WD_BLACK SN850X), format it:
+# sudo nvme format "/dev/${SSD_DEV}n1" --lbaf=1 --force
+```
+
+Unmount any filesystems on the drive, then unbind it from Linux's native `nvme` driver:
 
 ```bash
 echo "$SSD_BDF" | sudo tee /sys/bus/pci/drivers/nvme/unbind
@@ -145,9 +174,15 @@ ls -l /dev/mflashkv_target
 
 > **Tip:** Keep the default DRAM staging (`hbm=0`) on consumer RDNA workstations.
 
-### Step 5: Smoke test and benchmark
+### Step 5: Smoke tests and benchmarks
 
-**Safe read-only test** (reads 4 KiB LBA 0 from controller `0`, QID `1`, on GPU `0` without modifying the SSD):
+**No-SSD userspace mock NVMe test** (safe to run without unbinding a drive or loading `mflashkv_target.ko`):
+
+```bash
+build/hip-local/gfx1201/d256/test_local_mock 0
+```
+
+**Safe read-only SSD test** (reads 4 KiB LBA 0 from controller `0`, QID `1`, on GPU `0` without modifying the SSD):
 
 ```bash
 sudo build/hip-local/gfx1201/d256/read --local 0 0 1 0 /tmp/lba0.bin
@@ -161,7 +196,7 @@ ls -lh /tmp/lba0.bin
 sudo build/hip-local/gfx1201/d256/bench_local 0 0 4 64
 ```
 
-`bench_local` validates data integrity and reports sequential/random 4 KiB IOPS as well as multi-page slab streaming bandwidth (`run_slab_batches`).
+`bench_local` validates data integrity and reports sequential/random 4 KiB IOPS as well as multi-page slab streaming bandwidth (`run_slab_batches`). Note that opening `/dev/mflashkv_target` requires `CAP_SYS_RAWIO` (use `sudo` on the host or `--cap-add=SYS_RAWIO` in Docker).
 
 ### Step 6: Using `/dev/mflashkv_target` inside Docker (e.g., Radiance)
 
@@ -204,10 +239,11 @@ lsblk -o NAME,SIZE,MODEL,SERIAL
 
 ### HIP PureLRU
 
-[PureLRU for HIP](include/mflashkv/lru/hip.hpp) is a standalone, high-performance GPU LRU cache manager for RDNA2/3/4 workloads. It tracks integer keys and physical slots on the GPU; the application owns the data and decides how to fill misses.
+[PureLRU for HIP](include/mflashkv/lru/hip.hpp) is a standalone, high-performance GPU LRU cache manager for RDNA2/3/4 workloads (requires wave32 and `hipDeviceAttributeCooperativeLaunch = 1`). It tracks integer keys and physical slots on the GPU; the application owns the data and decides how to fill misses.
 
 ```sh
 make lru-hip ARCH=gfx1201   # or gfx1100, gfx1030, "gfx12-generic gfx11-generic gfx10-3-generic"
+build/lru/hip/gfx1201/test_lru 0   # run hardware correctness + throughput test
 ```
 
 Include `<mflashkv/lru/hip.hpp>` and link `build/lru/hip/<ARCH>/libmflashkv_lru_hip.a`. The API lives in `mflashkv::hip` (`create_lru`, `seed_lru`, `access_lru`, `lru_view`, `destroy_lru`).

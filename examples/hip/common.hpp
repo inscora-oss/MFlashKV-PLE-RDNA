@@ -102,7 +102,7 @@ struct Session {
         input.count = 1;
         input.batch = {link.device, {&device->request, &device->count, 1}, &device->result};
         check(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
-        check(hipMemcpyAsync(device, &input, sizeof(input), hipMemcpyHostToDevice, stream));
+        check(hipMemcpy(device, &input, sizeof(input), hipMemcpyHostToDevice));
     }
 
     void run(Operation op) {
@@ -110,9 +110,8 @@ struct Session {
         if (!rc)
             rc = io::finish_batches(&device->batch, 1, stream);
         check(rc, "submit/finish");
-        check(hipMemcpyAsync(&input.result, &device->result, sizeof(IoStatus), hipMemcpyDeviceToHost,
-                             stream));
         check(hipStreamSynchronize(stream));
+        check(hipMemcpy(&input.result, &device->result, sizeof(IoStatus), hipMemcpyDeviceToHost));
         if (input.result.code != IoCode::Success)
             throw std::runtime_error("I/O failed, IoCode=" + std::to_string(unsigned(input.result.code)));
     }
