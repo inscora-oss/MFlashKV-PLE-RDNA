@@ -1,6 +1,7 @@
 ROOT := ../..
 HIPCC ?= hipcc
-# RDNA4 (gfx1201, gfx1200, gfx12-generic), RDNA3 (gfx1100, gfx1101, gfx1102, gfx11-generic),
+# RDNA4 (gfx1201, gfx1200, gfx12-generic), RDNA3.5 (gfx1151, gfx1150),
+# RDNA3 (gfx1100, gfx1101, gfx1102, gfx1103, gfx11-generic),
 # RDNA2 (gfx1030, gfx1031, gfx1032, gfx1036, gfx10-3-generic), or space-separated list.
 ARCH ?= native
 empty :=

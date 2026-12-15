@@ -6,11 +6,15 @@ The primary target use case is **cold KV-cache tiering** (and future PLE / exper
 
 ## Supported GPU Architectures (Wave32)
 
+For complete per-generation kernel module & HIP build recipes (including distro kernel headers, Secure Boot, `HSA_OVERRIDE_GFX_VERSION`, and troubleshooting), see [docs/RDNA_BUILD_GUIDE.md](docs/RDNA_BUILD_GUIDE.md).
+
 | Family | `--offload-arch` Targets | Example GPUs |
 |---|---|---|
 | **RDNA4** | `gfx1201`, `gfx1200`, `gfx12-generic` | Radeon AI PRO R9700, RX 9070 XT, RX 9070 |
-| **RDNA3** | `gfx1100`, `gfx1101`, `gfx1102`, `gfx1103`, `gfx11-generic` | RX 7900 XTX/XT, Radeon PRO W7900, RX 7800/7700/7600 |
-| **RDNA2** | `gfx1030`, `gfx1031`, `gfx1032`, `gfx1036`, `gfx10-3-generic` | RX 6900/6800/6700/6600 XT, Ryzen 7000/8000/9000 iGPU |
+| **RDNA3.5** | `gfx1151`, `gfx1150`, `gfx1152`, `gfx1153`, `gfx11-generic` | Ryzen AI Max "Strix Halo", Ryzen AI 300 "Strix Point", Krackan Point |
+| **RDNA3** | `gfx1100`, `gfx1101`, `gfx1102`, `gfx1103`, `gfx11-generic` | RX 7900 XTX/XT, Radeon PRO W7900, RX 7800/7700/7600, Phoenix/Hawk Point |
+| **RDNA2** | `gfx1030`, `gfx1031`, `gfx1032`, `gfx1034`, `gfx1035`, `gfx1036`, `gfx10-3-generic` | RX 6900/6800/6700/6600 XT, Ryzen 7000/9000 iGPU |
+| **RDNA1** *(exp.)* | `gfx1010`, `gfx1011`, `gfx1012`, `gfx10-1-generic` | RX 5700/5600/5500 XT (compile-verified, untested on HW) |
 
 Pass a single target or a space-separated list via `ARCH="..."`:
 

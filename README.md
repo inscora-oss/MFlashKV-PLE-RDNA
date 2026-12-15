@@ -6,7 +6,7 @@
 [![AMD RDNA2/3/4](https://img.shields.io/badge/AMD-RDNA2%2F3%2F4_HIP-ED1C24.svg?logo=amd&logoColor=white)](#quick-user-guide-amd-rdna--normal-nvme-hardware)
 [![NVMe: 4 KiB + Multi-Page Slabs](https://img.shields.io/badge/NVMe-4_KiB_%2B_Slabs-6F42C1.svg)](API_IOLINK.md)
 
-[Read the upstream paper (PDF)](docs/MFlashKV-MiniMax.pdf) · [RDNA2/3/4 & regular NVMe porting notes](PORTING_RDNA_NVME.md) · [API and ownership](API_IOLINK.md) · [Transport design](DESIGN.md)
+[Read the upstream paper (PDF)](docs/MFlashKV-MiniMax.pdf) · [Per-RDNA build guide](docs/RDNA_BUILD_GUIDE.md) · [RDNA2/3/4 & regular NVMe porting notes](PORTING_RDNA_NVME.md) · [API and ownership](API_IOLINK.md) · [Transport design](DESIGN.md)
 
 **MFlashKV-PLE-RDNA** is a consumer-hardware AMD fork of [MiniMax-AI/MFlashKV](https://github.com/MiniMax-AI/MFlashKV) that brings GPU-driven local raw NVMe block I/O, multi-page PRP-list slab streaming, and GPU PureLRU to **AMD RDNA4 (`gfx1200`/`gfx1201`), RDNA3 (`gfx1100`/`gfx1101`/`gfx1102`), and RDNA2 (`gfx1030`/`gfx1031`/`gfx1032`/`gfx1036`) GPUs**, **standard consumer/enterprise and DRAM-less NVMe SSDs**, and **modern Linux 6.12+/7.x kernels**—without requiring `rocm-xio`, RDMA/RoCE NICs, or enterprise-only SSD whitelists for local SSD access.
 
@@ -124,20 +124,21 @@ echo "$SSD_BDF" | sudo tee /sys/bus/pci/drivers/nvme/unbind
 
 ### Step 3: Build the local kernel module, HIP initiator, and HIP PureLRU
 
-No RDMA, OFED, or `rocm-xio` packages are needed for local mode.
+No RDMA, OFED, or `rocm-xio` packages are needed for local mode. See the **[Per-RDNA Build Guide](docs/RDNA_BUILD_GUIDE.md)** for full per-generation recipes (RDNA 4, RDNA 3.5, RDNA 3, RDNA 2, experimental RDNA 1, distro kernel headers, and troubleshooting).
 
 ```bash
-# 1. Build the local NVMe target kernel module + target_ctl
+# 1. Build the local NVMe target kernel module + target_ctl (same for all RDNA generations)
 make target TRANSPORT=local
 
-# 2. Build libmflashkv_hip.a and local tools (read, write, bench_local)
+# 2. Build libmflashkv_hip.a and local tools (read, write, bench_local, test_local_mock)
 #    Adjust ARCH for your GPU:
-#      RDNA4: gfx1201 (Radeon AI PRO R9700 / RX 9070 XT), gfx1200 (RX 9070), gfx12-generic
-#      RDNA3: gfx1100 (RX 7900 XTX/XT / W7900), gfx1101, gfx1102, gfx11-generic
-#      RDNA2: gfx1030 (RX 6800/6900), gfx1031, gfx1032, gfx1036, gfx10-3-generic
+#      RDNA4:   gfx1201 (Radeon AI PRO R9700 / RX 9070 XT), gfx1200 (RX 9070), gfx12-generic
+#      RDNA3.5: gfx1151 (Strix Halo), gfx1150 (Strix Point), gfx11-generic
+#      RDNA3:   gfx1100 (RX 7900 XTX/XT / W7900), gfx1101, gfx1102, gfx1103, gfx11-generic
+#      RDNA2:   gfx1030 (RX 6800/6900), gfx1031, gfx1032, gfx1036, gfx10-3-generic
 make -j hip-local ARCH=gfx1201 DEPTH=256
 
-#    Or build a single fat binary covering RDNA4 + RDNA3 + RDNA2:
+#    Or build a single fat binary covering RDNA4 + RDNA3/3.5 + RDNA2:
 # make -j hip-local ARCH="gfx12-generic gfx11-generic gfx10-3-generic" DEPTH=256
 
 # 3. (Optional) Build standalone HIP PureLRU
