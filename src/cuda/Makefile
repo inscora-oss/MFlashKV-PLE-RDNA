@@ -21,8 +21,11 @@ NVCC := $(CUDA)/bin/nvcc
 # Keep the public layout and SDK headers in sync with every caller.
 override CPPFLAGS += -I$(ROOT)/include -I$(CUDA)/include -DMFLASHKV_IO_DEPTH=$(DEPTH)
 CXXFLAGS += -std=c++17 -O2 -Wall -Wextra -fPIC -MMD -MP
-# Include native code for each requested architecture and PTX for the first.
+# Keep TMA and native write ordering in forward-compatible PTX for Hopper and newer.
 PTX := $(patsubst sm_%,compute_%,$(firstword $(ARCH)))
+ifneq ($(filter compute_5% compute_6% compute_7% compute_8%,$(PTX)),)
+PTX := compute_90
+endif
 GENCODE := $(foreach sm,$(ARCH),-gencode arch=$(patsubst sm_%,compute_%,$(sm)),code=$(sm))
 NVFLAGS := -std=c++17 -O2 $(GENCODE) -gencode arch=$(PTX),code=$(PTX) -ccbin $(CXX) -Xcompiler=-Wall,-Wextra,-fPIC
 CUDA_LDFLAGS := -L$(CUDA)/lib64 -L$(CUDA)/lib64/stubs -Wl,-rpath,$(CUDA)/lib64
