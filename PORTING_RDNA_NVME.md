@@ -31,7 +31,7 @@ make -j lru-hip   ARCH="gfx12-generic gfx11-generic gfx10-3-generic"
 ## Summary of Changes
 
 1. **HIP Local NVMe Initiator & Slab Streaming (`src/hip/local.hpp`, `src/hip/local_host.cc`, `src/hip/batch_kernels.hip`, `src/hip/Makefile`)**
-   - Added `mflashkv::hip::open_local_link()`, `LocalLinkOptions`, `LinkTransport::Local`, and `run_slab_batches()` with source-level API parity to `mflashkv::cuda`.
+   - Added `mflashkv::open_local_link()` (originally `mflashkv::hip::`, now in upstream's unified `io.hpp` API), `LocalLinkOptions`, `LinkTransport::Local`, and `run_slab_batches()` with source-level API parity to `mflashkv::cuda`.
    - Added `make hip-local` (`LOCAL_ONLY=1`, `-DMFLASHKV_HIP_LOCAL_ONLY`) so `libmflashkv_hip.a`, `read`, `write`, and `bench_local` compile with only `hipcc`—no `rocm-xio`, `ibverbs`, or `-fgpu-rdc` device linking required.
    - **RDNA WGP Dual-CU Coherency & System-Scope Ordering**:
      - An RDNA WGP spans two CUs with private L0 vector caches. On reads, every wave in the 512-thread (16-wave32) workgroup executes `__builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "")` (`buffer_gl1_inv; buffer_gl0_inv` on RDNA2/3; `global_inv scope:SCOPE_SYS` on RDNA4) after CQE arrival so no worker wave reads stale lines from previous SSD DMA cycles, followed by coalesced 128-bit `uint4` (`global_load_b128` / `global_load_dwordx4`) copies.
@@ -77,7 +77,7 @@ Tested on Arch Linux (`7.3.8-arch1-1`), ROCm 7.x (`hipcc` / AMD clang 24), WD_BL
 
 - **Policy layer (`core/mem/kvtier.h`, `IdleTiers`)**: tracks per-slot residency (`KVTier::Device`, `KVTier::Host`, extensible with `KVTier::Disk` / NVMe slab backing) and emits `TierJob` (`WriteBack`, `ToDevice`, `DropHost`) without moving bytes itself.
 - **Transfer runner (`core/runtime/tierexec.h`, `core/runtime/tierexec.cpp`, `TierExec`)**: already gathers scattered layer-major KV rows into a contiguous GPU VRAM staging buffer `stage_` (`max_batch_ * entry_bytes_`) on a dedicated asynchronous transfer stream `RadStream stream_` ordered via `ev_compute_` / `ev_copy_`, then copies contiguous runs in `TierExec::copy_runs()`.
-- **Direct NVMe slab seam**: routing cold-tier runs in `TierExec::copy_runs()` to `mflashkv::hip::run_slab_batches()` (with 4 KiB-aligned slot LBA stride `slot_blocks = (slot_bytes + 4095) / 4096`, `chunk_blocks = 32` / 128 KiB, `fua = false` on a single `IoLink` queue) streams directly between `stage_` (VRAM) and raw NVMe on `stream_` at ~6–7 GB/s with zero host-RAM bounce buffer or filesystem/page-cache overhead.
+- **Direct NVMe slab seam**: routing cold-tier runs in `TierExec::copy_runs()` to `mflashkv::run_slab_batches()` (with 4 KiB-aligned slot LBA stride `slot_blocks = (slot_bytes + 4095) / 4096`, `chunk_blocks = 32` / 128 KiB, `fua = false` on a single `IoLink` queue) streams directly between `stage_` (VRAM) and raw NVMe on `stream_` at ~6–7 GB/s with zero host-RAM bounce buffer or filesystem/page-cache overhead.
 - **Container & linking notes**:
   - `make hip-local` does not use `-fgpu-rdc`, so `libmflashkv_hip.a` links directly into standard CMake/Ninja HIP targets.
   - Docker containers hosting Radiance need `--device=/dev/mflashkv_target --cap-add=SYS_RAWIO --ulimit memlock=-1` alongside `/dev/kfd` and `/dev/dri`.

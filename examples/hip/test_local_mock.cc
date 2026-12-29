@@ -1,7 +1,8 @@
 // Userspace RAM-backed mock NVMe controller test for the RDNA HIP local NVMe engine.
 // Exercises the real compiled GPU kernels (submit_batches, finish_batches Fused/Pipelined,
 // and run_slab_batches with 2-level PRP lists) without requiring an NVMe SSD or kernel module.
-#include "mflashkv/hip.hpp"
+// DeviceLink is the library-internal device descriptor the mock controller fabricates.
+#include "../../src/hip/link.hpp"
 #include <hip/hip_runtime.h>
 #include <algorithm>
 #include <atomic>
@@ -16,7 +17,6 @@
 
 namespace {
 using namespace mflashkv;
-using namespace mflashkv::hip;
 
 constexpr uint64_t kFakeDmaBase = 0x100000000ULL; // Synthetic 4 KiB-aligned DMA address space
 constexpr uint64_t kTotalBlocks = 8192;           // 32 MiB RAM-backed virtual NVMe namespace

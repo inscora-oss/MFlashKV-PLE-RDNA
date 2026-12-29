@@ -1,4 +1,4 @@
-/* One fresh QID per open file. VMAs retain that file, including after close(2). */
+/* One QID per open file. VMAs retain that file, including after close(2). */
 static int local_set_hbm(struct file *file, unsigned long arg)
 {
     struct mflashkv_local_hbm h;
@@ -58,17 +58,25 @@ static int shadow_db_worker(void *arg)
     return 0;
 }
 
-static int local_claim(struct file *file, struct kt_target *q, unsigned int index,
+static int local_claim(struct file *file, struct kt_target *q,
                        struct mflashkv_local_claim __user *out)
 {
     int ret;
     if (file->private_data || q->state == MFLASHKV_PREPARED || q->state == MFLASHKV_CONNECTED)
         return -EBUSY;
     if (q->state != MFLASHKV_NVME_READY) return -ESTALE;
-    if (hbm && (!q->hbm_owner || !q->has_ipc)) return -ENODATA;
-    if (copy_to_user(&out->ipc, &q->ipc, sizeof(q->ipc))) return -EFAULT;
-    ret = prepare_hbm_queue(q, index);
-    if (ret) { q->state = MFLASHKV_FAULTED; return ret; }
+#ifdef MFLASHKV_SHARED
+    if (shared) {
+        ret = shared_claim(q, out);
+        if (ret) return ret;
+    }
+#endif
+    if (hbm) {
+        if (!q->hbm_owner || !q->has_ipc) return -ENODATA;
+        if (copy_to_user(&out->ipc, &q->ipc, sizeof(q->ipc))) return -EFAULT;
+        ret = prepare_hbm_queue(q);
+        if (ret) { q->state = MFLASHKV_FAULTED; return ret; }
+    }
     if (shadow_db) {
         struct page *pg = alloc_pages_node(dev_to_node(&q->ssd->dev), GFP_KERNEL | __GFP_ZERO, 0);
         if (!pg) return -ENOMEM;
@@ -78,7 +86,7 @@ static int local_claim(struct file *file, struct kt_target *q, unsigned int inde
         q->ep.sqdb.bytes = PAGE_SIZE;
         *(u32 *)((u8 *)q->shadow_db_page + q->ep.sqdb.addr) = ~0U;
         *(u32 *)((u8 *)q->shadow_db_page + q->ep.cqdb.addr) = ~0U;
-        q->shadow_db_thread = kthread_run(shadow_db_worker, q, "mflashkv_db_%u_%u", index, q->ep.qid);
+        q->shadow_db_thread = kthread_run(shadow_db_worker, q, "mflashkv_db_%u_%u", q->index, q->ep.qid);
         if (IS_ERR(q->shadow_db_thread)) {
             ret = PTR_ERR(q->shadow_db_thread);
             q->shadow_db_thread = NULL;
@@ -127,6 +135,17 @@ static int local_mmap(struct file *file, struct vm_area_struct *vma)
         }
     }
     if (hbm) return -EINVAL; /* The owner exports GPU queues and slots through IPC. */
+#ifdef MFLASHKV_SHARED
+    if (shared && (page == MFLASHKV_LOCAL_QUEUE_OFFSET >> PAGE_SHIFT ||
+                   page == MFLASHKV_LOCAL_CQ_OFFSET >> PAGE_SHIFT)) {
+        bool sq = page == MFLASHKV_LOCAL_QUEUE_OFFSET >> PAGE_SHIFT;
+        struct nvme_queue *n = q->native;
+        size_t size = n->q_depth * (sq ? 64U : 16U);
+        if (bytes != PAGE_ALIGN(size)) return -EINVAL;
+        return dma_mmap_coherent(&q->ssd->dev, vma, sq ? n->sq_cmds : (void *)n->cqes,
+                                 sq ? n->sq_dma_addr : n->cq_dma_addr, size);
+    }
+#endif
     if (page == MFLASHKV_LOCAL_QUEUE_OFFSET >> PAGE_SHIFT) {
         if (bytes != q->queue_bytes) return -EINVAL;
         return insert_dram_pages(vma, addr, q->queues, bytes);

@@ -15,7 +15,7 @@
 
 namespace xrdma = xio::rdma_ep;
 
-namespace mflashkv::hip {
+namespace mflashkv {
 struct IoContext {
     ContextOptions options{};
     std::string hca, provider;
@@ -28,9 +28,9 @@ struct IoContext {
     std::vector<std::unique_ptr<detail::LinkResources>> links;
     std::vector<std::unique_ptr<detail::BufferResources>> buffers;
 };
-} // namespace mflashkv::hip
+} // namespace mflashkv
 
-namespace mflashkv::hip::detail {
+namespace mflashkv::detail {
 static bool known_link(const IoContext* c, const LinkResources* r) {
     return c && r &&
            std::any_of(c->links.begin(), c->links.end(), [r](const auto& p) { return p.get() == r; });
@@ -139,18 +139,19 @@ static int import_endpoint(const LinkOptions& options, DeviceLink& q) {
     }
     return 0;
 }
-} // namespace mflashkv::hip::detail
+} // namespace mflashkv::detail
 
-namespace mflashkv::hip {
+namespace mflashkv {
 int create_context(const ContextOptions& options, IoContext** out) {
+    const auto& backend = options.backend;
     if (!out || *out || !options.hca || !*options.hca || options.gpu < 0 || options.traffic_class > 255 ||
-        !options.timeout_ns || options.timeout_ns > INT64_MAX || !options.rd_atomic ||
-        options.rd_atomic > 16 || options.nic_queue_depth < 128 || options.nic_queue_depth > 32768 ||
-        (options.nic_queue_depth & (options.nic_queue_depth - 1)))
+        !backend.timeout_ns || backend.timeout_ns > INT64_MAX || !options.rd_atomic ||
+        options.rd_atomic > 16 || backend.nic_queue_depth < 128 || backend.nic_queue_depth > 32768 ||
+        (backend.nic_queue_depth & (backend.nic_queue_depth - 1)))
         return -EINVAL;
     auto provider = xrdma::Provider::UNKNOWN; // probes every provider rocm-xio was built with
-    if (options.provider && *options.provider) {
-        provider = xrdma::provider_from_string(options.provider);
+    if (backend.provider && *backend.provider) {
+        provider = xrdma::provider_from_string(backend.provider);
         if (provider == xrdma::Provider::UNKNOWN)
             return -EINVAL;
     }
@@ -160,15 +161,15 @@ int create_context(const ContextOptions& options, IoContext** out) {
     try {
         owner = std::make_unique<IoContext>();
         owner->hca = options.hca;
-        if (options.provider)
-            owner->provider = options.provider;
+        if (backend.provider)
+            owner->provider = backend.provider;
     } catch (const std::bad_alloc&) {
         return -ENOMEM;
     }
     auto* c = owner.get();
     c->options = options;
     c->options.hca = c->hca.c_str();
-    c->options.provider = options.provider ? c->provider.c_str() : nullptr;
+    c->options.backend.provider = backend.provider ? c->provider.c_str() : nullptr;
     if (hipSetDevice(options.gpu) != hipSuccess)
         return -EINVAL;
     int rate = 0;
@@ -181,8 +182,8 @@ int create_context(const ContextOptions& options, IoContext** out) {
     xrdma::BackendConfig config{};
     config.provider = provider;
     config.gpu_device_id = options.gpu;
-    config.sq_depth = int(options.nic_queue_depth);
-    config.cq_depth = int(options.nic_queue_depth);
+    config.sq_depth = int(backend.nic_queue_depth);
+    config.cq_depth = int(backend.nic_queue_depth);
     config.traffic_class = int(options.traffic_class);
     config.loopback = false;
     config.hca_list = c->options.hca;
@@ -281,10 +282,6 @@ int prepare_link(IoContext* c, const LinkOptions& options, IoLink* link, mflashk
     } catch (const std::bad_alloc&) {
         return -ENOMEM;
     }
-    r->context = c;
-    r->id = c->next_link_id++;
-    r->peer.qpn = options.endpoint.qpn;
-    memcpy(r->peer.gid, options.endpoint.gid, 16);
     const auto fail = [&](int rc) {
         if (!detail::release_link(r))
             c->links.pop_back();
@@ -298,9 +295,9 @@ int prepare_link(IoContext* c, const LinkOptions& options, IoLink* link, mflashk
                                      IBV_ACCESS_LOCAL_WRITE);
     if (!r->storage_mr)
         return fail(-EIO);
-    initial->link_id = r->id;
+    initial->link_id = c->next_link_id++;
     initial->transport = LinkTransport::RoCE;
-    initial->timeout_ns = c->options.timeout_ns;
+    initial->timeout_ns = c->options.backend.timeout_ns;
     initial->wall_clock_hz = c->wall_clock_hz;
     initial->rd_atomic = c->options.rd_atomic;
     initial->local = {static_cast<LocalStorage*>(r->storage.address), r->storage_mr->lkey};
@@ -322,27 +319,25 @@ int prepare_link(IoContext* c, const LinkOptions& options, IoLink* link, mflashk
         return -EIO;
     }
     const xrdma::DestInfo self = c->backend->get_local_dest_info();
-    r->self.qpn = uint32_t(self.qpn);
-    memcpy(r->self.gid, self.gid.raw, 16);
     // The caller can launch the first batch on a nonblocking stream.
     if (int rc = detail::hip_failure(hipDeviceSynchronize())) {
         c->closing = true;
         return rc;
     }
     r->lifecycle = LinkLifecycle::Prepared;
+    link->transport = LinkTransport::RoCE;
     link->context = c;
     link->resources = r;
-    link->link_id = r->id;
-    link->transport = LinkTransport::RoCE;
-    link->local = {initial->local.storage, r->storage_mr};
-    link->remote = {{r->peer, r->self}, initial->remote.nvme, initial->remote.memory};
+    link->link_id = initial->link_id;
+    link->remote = {initial->remote.nvme, initial->remote.memory};
     link->device = r->device;
+    link->diagnostics = {&r->device->state.fault, &r->device->statistics};
     *peer = {};
     peer->abi = MFLASHKV_ABI;
     peer->path_mtu = c->active_mtu;
     peer->qid = options.endpoint.qid;
-    peer->qpn = r->self.qpn;
-    memcpy(peer->gid, r->self.gid, 16);
+    peer->qpn = uint32_t(self.qpn);
+    memcpy(peer->gid, self.gid.raw, sizeof(peer->gid));
     return 0;
 }
 
@@ -387,10 +382,11 @@ int close_roce_link(IoLink* link) {
         return rc;
     c->links.erase(
         std::find_if(c->links.begin(), c->links.end(), [r](const auto& p) { return p.get() == r; }));
+    link->transport = LinkTransport::None;
     link->context = nullptr;
     link->resources = nullptr;
     link->device = nullptr;
-    link->local = {};
+    link->diagnostics = {};
     link->remote = {};
     link->link_id = 0;
     link->transport = LinkTransport::None;
@@ -426,4 +422,4 @@ int close_context(IoContext** holder) {
     *holder = nullptr;
     return 0;
 }
-} // namespace mflashkv::hip
+} // namespace mflashkv

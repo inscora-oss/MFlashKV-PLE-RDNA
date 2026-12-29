@@ -1,11 +1,13 @@
 #pragma once
-#include "mflashkv/hip.hpp"
+#include "link.hpp"
 #include <hip/hip_runtime.h>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
 
-namespace mflashkv::hip::detail {
+struct ibv_mr;
+
+namespace mflashkv::detail {
 bool hip_process_exit_required(hipError_t error);
 int import_geometry(LinkRemoteDevice&, const mflashkv_endpoint&, uint32_t ssd_id, uint64_t first,
                     uint64_t count);
@@ -20,13 +22,10 @@ struct GpuAllocation {
 };
 
 struct LinkResources {
-    IoContext* context = nullptr;
-    uint64_t id = 0;
     LinkLifecycle lifecycle = LinkLifecycle::Empty;
     DeviceLink* device = nullptr;
     GpuAllocation storage{};
     ibv_mr* storage_mr = nullptr;
-    NicPeer self{}, peer{};
 
     // Local links own their target /dev/mflashkv_target mmap + hipHostRegister ranges.
     struct Mapping {
@@ -44,4 +43,4 @@ struct LinkResources {
 struct BufferResources {
     ibv_mr* mr = nullptr;
 };
-} // namespace mflashkv::hip::detail
+} // namespace mflashkv::detail

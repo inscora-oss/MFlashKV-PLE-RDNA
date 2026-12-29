@@ -21,11 +21,11 @@ MFlashKV lets accelerator kernels read and write 4 KiB blocks (and, in this fork
 | Area | Upstream `MiniMax-AI/MFlashKV` | This Fork (`MFlashKV-PLE-RDNA`) |
 |---|---|---|
 | **AMD HIP local NVMe (`hip-local`)** | HIP backend supports RoCEv2 only (requires `ROCm/rocm-xio` + RDMA NIC + `-fgpu-rdc`) | Adds **`make hip-local`** (`open_local_link`, `LinkTransport::Local`) for **RDNA4, RDNA3, and RDNA2** with **zero `rocm-xio` or RDMA dependencies**. Uses wave32 + 16-wave coalesced 128-bit (`uint4`) transfers with explicit WGP dual-CU system-scope cache coherency fences and system-scope CQE/doorbell atomics |
-| **Multi-page slab streaming engine** | Single 4 KiB block requests (`submit_batches` / `finish_batches`) | Adds **`mflashkv::hip::run_slab_batches()`** (`SlabRequest` / `SlabBatch`): a sliding-window PRP-list multi-page NVMe engine streaming contiguous extents up to 512 KiB per NVMe command while reusing existing link staging slots (zero kernel ABI changes) |
+| **Multi-page slab streaming engine** | Single 4 KiB block requests (`submit_batches` / `finish_batches`) | Adds **`mflashkv::run_slab_batches()`** (`SlabRequest` / `SlabBatch`): a sliding-window PRP-list multi-page NVMe engine streaming contiguous extents up to 512 KiB per NVMe command while reusing existing link staging slots (zero kernel ABI changes) |
 | **HIP PureLRU (`lru-hip`)** | Not available for AMD HIP | Adds **PureLRU** for **HIP wave32** (`include/mflashkv/lru/hip.hpp`, `make lru-hip`) with butterfly-shuffle reductions and lockstep `__syncthreads()` pair merges for RDNA2/3/3.5/4 |
 | **NVMe SSD compatibility** | Targets enterprise drives with onboard DRAM | Adds **`enable_hmb=1`** (allocates up to 64 MiB Host Memory Buffer for DRAM-less consumer NVMe drives) and clearer `-ENOSPC` controller queue-limit diagnostics |
 | **Doorbell & Linux 6.12+/7.x support** | Requires direct GPU MMIO BAR mapping (`*HostRegisterIoMemory`) and pre-6.19 `dma_buf` ops | Adds opt-in **`shadow_db=1`** host-DRAM shadow doorbell with an adaptive per-queue kernel watcher thread (works on consumer PCIe root complexes and Linux 6.12+/7.x kernels where direct GPU→NVMe MMIO BAR mapping is unavailable), plus Linux 6.19+/7.x `dma_buf_attach_ops.invalidate_mappings` compatibility |
-| **Queue reuse, tests & benchmarking** | Local DRAM queues stay dirty after process exit until target reinit | Resets local DRAM NVMe queues cleanly on file release so repeated runs and container restarts reuse the same QID cleanly; adds **`bench_local`** (multi-queue 4 KiB + slab benchmark), **`test_local_mock`** (no-SSD userspace mock-NVMe GPU test), and **`test_lru`** (HIP PureLRU hardware test) |
+| **Queue reuse, tests & benchmarking** | Local DRAM queues are reset on close (upstream since 2026-12); no HIP local tests or benchmarks | Keeps that reuse behaviour through upstream's queue recycling, so repeated runs and container restarts reuse the same QID cleanly; adds **`bench_local`** (multi-queue 4 KiB + slab benchmark), **`test_local_mock`** (no-SSD userspace mock-NVMe GPU test), and **`test_lru`** (HIP PureLRU hardware test) |
 
 ---
 
@@ -229,6 +229,8 @@ lsblk -o NAME,SIZE,MODEL,SERIAL
 ---
 
 ## Architecture & Build Matrix
+
+The HIP library uses upstream's unified C++ API: include `<mflashkv/io.hpp>` (the build defines `MFLASHKV_BACKEND_HIP`) and call `mflashkv::open_local_link`, `submit_batches`, `finish_batches` and `run_slab_batches`. Upstream's experimental Shared mode (borrowed Linux poll queues, x86-64 Linux 5.15/6.8, see [target/README.md](target/README.md#shared-mode)) is CUDA-only: `open_local_link` on HIP returns `-EINVAL` for a Shared target, and the module rejects `shadow_db=1` together with `shared=`.
 
 | Component | Requirements | Command |
 |---|---|---|

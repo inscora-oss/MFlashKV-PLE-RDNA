@@ -1,4 +1,4 @@
-#include "mflashkv/hip.hpp"
+#include "mflashkv/io.hpp"
 #include <hip/hip_runtime.h>
 #include <algorithm>
 #include <chrono>
@@ -8,7 +8,6 @@
 #include <vector>
 
 using namespace mflashkv;
-using namespace mflashkv::hip;
 
 static void ck(hipError_t e, const char* msg) {
     if (e != hipSuccess) {

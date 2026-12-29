@@ -1,11 +1,11 @@
 #pragma once
 // Device-side local NVMe transport and multi-page slab streaming engine for AMD RDNA2/RDNA3/RDNA4.
 #include "lanes.hpp"
-#include "mflashkv/hip_link.hpp"
+#include "link.hpp"
 #include <hip/hip_runtime.h>
 #include <cstdint>
 
-namespace mflashkv::hip::detail {
+namespace mflashkv::detail {
 inline constexpr uint32_t kLocalSubmitThreads = 256; // 8 wave32s per link on submit
 inline constexpr uint32_t kLocalReadWarps = 16;      // 16 wave32s per link on finish / slab
 inline constexpr uint32_t kFinishThreads = 32 * kLocalReadWarps;
@@ -643,4 +643,4 @@ __device__ inline void run_local_slab(const SlabBatch& b, Operation op, bool fua
     if (!threadIdx.x && b.result)
         *b.result = get_status();
 }
-} // namespace mflashkv::hip::detail
+} // namespace mflashkv::detail

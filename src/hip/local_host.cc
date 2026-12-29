@@ -11,7 +11,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
-namespace mflashkv::hip::detail {
+namespace mflashkv::detail {
 // Both transports use the same namespace geometry and SSD-visible slot addresses.
 int import_geometry(LinkRemoteDevice& remote, const mflashkv_endpoint& e, uint32_t ssd_id, uint64_t first,
                     uint64_t count) {
@@ -107,8 +107,8 @@ static void map_staging(LinkResources& r, RemoteMemory& memory, const mflashkv_l
         void* ptr = nullptr;
         checked(hipIpcOpenMemHandle(&ptr, handle, hipIpcMemLazyEnablePeerAccess));
         queues = static_cast<uint8_t*>(ptr);
-        cq_offset = MFLASHKV_SQ_BYTES;
-        pool = queues + MFLASHKV_QUEUE_BYTES;
+        // Each QID keeps its runtime depth: CQ follows SQ, then one data page per slot.
+        pool = queues + MFLASHKV_QUEUE_BYTES(e.depth);
     } else {
         queues = map_local(r, MFLASHKV_LOCAL_QUEUE_OFFSET, sq_bytes + cq_bytes);
         pool = map_local(r, MFLASHKV_LOCAL_DATA_OFFSET, pool_bytes);
@@ -117,9 +117,9 @@ static void map_staging(LinkResources& r, RemoteMemory& memory, const mflashkv_l
     memory.cq = {reinterpret_cast<uintptr_t>(queues + cq_offset), 0, cq_bytes};
     memory.data = {reinterpret_cast<uintptr_t>(pool), 0, pool_bytes};
 }
-} // namespace mflashkv::hip::detail
+} // namespace mflashkv::detail
 
-namespace mflashkv::hip {
+namespace mflashkv {
 int open_local_link(const LocalLinkOptions& o, IoLink* link) {
     if (!link || link->transport != LinkTransport::None || !o.target_device || !o.timeout_ns ||
         o.timeout_ns > INT64_MAX || o.gpu < 0)
@@ -179,7 +179,7 @@ int open_local_link(const LocalLinkOptions& o, IoLink* link) {
             throw rc;
 
         // Keep the imported addresses on the host even if descriptor setup fails.
-        link->remote = {{}, initial->remote.nvme, initial->remote.memory};
+        link->remote = {initial->remote.nvme, initial->remote.memory};
         detail::map_staging(*r, link->remote.memory, claim);
         initial->remote.memory = link->remote.memory;
 
@@ -189,6 +189,7 @@ int open_local_link(const LocalLinkOptions& o, IoLink* link) {
         detail::checked(hipMemcpy(r->device, initial.get(), sizeof(DeviceLink), hipMemcpyHostToDevice));
         detail::checked(hipStreamSynchronize(nullptr));
         link->device = r->device;
+        link->diagnostics = {&r->device->state.fault, &r->device->statistics};
         r->lifecycle = LinkLifecycle::Ready;
         return 0;
     } catch (const std::bad_alloc&) {
@@ -240,6 +241,7 @@ int close_link(IoLink* link) {
             return rc;
         r->device = nullptr;
         link->device = nullptr;
+        link->diagnostics = {};
     }
     while (!r->mappings.empty()) {
         auto& m = r->mappings.back();
@@ -264,4 +266,4 @@ int close_link(IoLink* link) {
     link->transport = LinkTransport::None;
     return rc;
 }
-} // namespace mflashkv::hip
+} // namespace mflashkv

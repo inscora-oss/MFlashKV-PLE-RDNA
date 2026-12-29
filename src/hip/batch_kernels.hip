@@ -1,11 +1,11 @@
-#include "mflashkv/hip.hpp"
+#include "link.hpp"
 #include "local.hpp"
 #ifndef MFLASHKV_HIP_LOCAL_ONLY
 #include "batch.hpp"
 #endif
 #include <hip/hip_runtime.h>
 
-namespace mflashkv::hip {
+namespace mflashkv {
 namespace {
 __device__ void issue_local_link(const IoBatch& b, Operation op, uint32_t& s_bad) {
     auto* q = static_cast<DeviceLink*>(b.link);
@@ -154,7 +154,7 @@ int launch_status(hipError_t e) {
 }
 } // namespace
 
-int submit_batches(const IoBatch* batches, uint32_t n, hipStream_t stream, Operation op) {
+int submit_batches(const IoBatch* batches, uint32_t n, Stream stream, Operation op) {
     if (!n)
         return 0;
     if (!batches || (op != Operation::Read && op != Operation::Write))
@@ -168,7 +168,7 @@ int submit_batches(const IoBatch* batches, uint32_t n, hipStream_t stream, Opera
     return launch_status(hipGetLastError());
 }
 
-int finish_batches(const IoBatch* batches, uint32_t n, hipStream_t stream, ReadPolicy policy) {
+int finish_batches(const IoBatch* batches, uint32_t n, Stream stream, ReadPolicy policy) {
     if (!n)
         return 0;
     if (!batches)
@@ -186,7 +186,7 @@ int finish_batches(const IoBatch* batches, uint32_t n, hipStream_t stream, ReadP
     return launch_status(hipGetLastError());
 }
 
-int run_slab_batches(const SlabBatch* batches, uint32_t n, hipStream_t stream, Operation op, bool fua) {
+int run_slab_batches(const SlabBatch* batches, uint32_t n, Stream stream, Operation op, bool fua) {
     if (!n)
         return 0;
     if (!batches || (op != Operation::Read && op != Operation::Write))
@@ -194,4 +194,4 @@ int run_slab_batches(const SlabBatch* batches, uint32_t n, hipStream_t stream, O
     run_slab<<<n, detail::kFinishThreads, 0, stream>>>(batches, op, fua);
     return launch_status(hipGetLastError());
 }
-} // namespace mflashkv::hip
+} // namespace mflashkv

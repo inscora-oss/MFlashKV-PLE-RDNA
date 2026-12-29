@@ -30,7 +30,7 @@ else ifeq ($(LOCAL_ONLY),1)
 override BUILD := $(BUILD)/hip-local
 endif
 # Keep the public layout and SDK headers in sync with every caller.
-override CPPFLAGS += -I$(ROOT)/include -DMFLASHKV_IO_DEPTH=$(DEPTH)
+override CPPFLAGS += -DMFLASHKV_BACKEND_HIP -I$(ROOT)/include -DMFLASHKV_IO_DEPTH=$(DEPTH)
 ARCH_FLAGS := $(addprefix --offload-arch=,$(ARCH))
 HIPFLAGS := -x hip -std=c++17 -O2 -Wall -Wextra -fPIC $(ARCH_FLAGS) -MMD -MP
 OBJECTS := $(BUILD)/local_host.o $(BUILD)/batch_kernels.o
